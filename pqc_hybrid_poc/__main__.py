@@ -13,6 +13,8 @@ from dataclasses import replace
 from . import (
     DecryptionError,
     Envelope,
+    ReplayCache,
+    ReplayError,
     SignatureError,
     decrypt_message,
     encrypt_message,
@@ -31,8 +33,9 @@ def main() -> None:
     alice_public = alice.public_key.public_bytes_raw()
 
     print("keys")
-    print(f"  X25519 public          {len(bob_public.x25519):>5} bytes")
+    print(f"  X-Wing public          {len(bob_public.to_bytes()):>5} bytes")
     print(f"  ML-KEM-768 public      {len(bob_public.mlkem):>5} bytes")
+    print(f"  X25519 public          {len(bob_public.x25519):>5} bytes")
     print(f"  ML-DSA-65 public       {len(alice_public):>5} bytes")
 
     start = time.perf_counter()
@@ -48,8 +51,9 @@ def main() -> None:
     print("\nalice -> bob")
     print(f"  plaintext              {len(MESSAGE):>5} bytes")
     print(f"  envelope               {len(envelope_bytes):>5} bytes")
-    print(f"  ML-KEM ciphertext      {len(envelope.mlkem_ciphertext):>5} bytes")
+    print(f"  HPKE ciphertext        {len(envelope.hpke_ciphertext):>5} bytes")
     print(f"  ML-DSA signature       {len(envelope.signature):>5} bytes")
+    print(f"  message ID             {len(envelope.message_id):>5} bytes")
     print(f"  encrypt time           {encrypt_ms:>5.2f} ms")
 
     start = time.perf_counter()
@@ -66,7 +70,8 @@ def main() -> None:
 
     tampered = replace(
         envelope,
-        ciphertext=bytes([envelope.ciphertext[0] ^ 1]) + envelope.ciphertext[1:],
+        hpke_ciphertext=bytes([envelope.hpke_ciphertext[0] ^ 1])
+        + envelope.hpke_ciphertext[1:],
     )
     try:
         decrypt_message(tampered.to_bytes(), bob_private, alice_public, CONTEXT)
@@ -95,6 +100,15 @@ def main() -> None:
         print("rejected: unexpected signer key (pinned key check)")
     else:
         raise SystemExit("FAIL: unexpected signer was accepted")
+
+    cache = ReplayCache()
+    decrypt_message(envelope_bytes, bob_private, alice_public, CONTEXT, cache)
+    try:
+        decrypt_message(envelope_bytes, bob_private, alice_public, CONTEXT, cache)
+    except ReplayError:
+        print("rejected: replayed message ID (replay cache)")
+    else:
+        raise SystemExit("FAIL: replayed message was accepted")
 
     print("\nall checks passed")
 
