@@ -27,6 +27,22 @@ SIGN_PREFIX = b"pqc-hybrid-poc:v1:sign:"
 KDF_PREFIX = b"pqc-hybrid-poc:v1:kdf:"
 TRANSCRIPT_PREFIX = b"pqc-hybrid-poc:v1:transcript:"
 
+MAX_MESSAGE_BYTES = 1 << 20
+MAX_ENVELOPE_BYTES = 2 << 20
+MAX_CONTEXT_BYTES = 1024
+
+X25519_PUBLIC_BYTES = 32
+MLKEM768_PUBLIC_BYTES = 1184
+MLKEM768_CIPHERTEXT_BYTES = 1088
+MLDSA65_PUBLIC_BYTES = 1952
+MLDSA65_SIGNATURE_BYTES = 3309
+AESGCM_NONCE_BYTES = 12
+AESGCM_TAG_BYTES = 16
+
+ENVELOPE_FIELDS = frozenset(
+    {"v", "context", "epk", "mlkem_ct", "nonce", "ct", "signer_pk", "sig"}
+)
+
 
 class PQCError(Exception):
     """Base error for this POC."""
@@ -89,14 +105,42 @@ class Envelope:
         payload["sig"] = _b64e(self.signature)
         return _canonical_json(payload)
 
+    def _validate(self) -> None:
+        if self.version != VERSION:
+            raise PQCError(f"unsupported envelope version: {self.version!r}")
+        if len(self.context) > MAX_CONTEXT_BYTES:
+            raise PQCError("envelope context is too large")
+        if len(self.ephemeral_x25519_public) != X25519_PUBLIC_BYTES:
+            raise PQCError("invalid X25519 public key length")
+        if len(self.mlkem_ciphertext) != MLKEM768_CIPHERTEXT_BYTES:
+            raise PQCError("invalid ML-KEM ciphertext length")
+        if len(self.nonce) != AESGCM_NONCE_BYTES:
+            raise PQCError("invalid nonce length")
+        if len(self.signature) != MLDSA65_SIGNATURE_BYTES:
+            raise PQCError("invalid signature length")
+        if len(self.signer_public_key) != MLDSA65_PUBLIC_BYTES:
+            raise PQCError("invalid signer public key length")
+        if len(self.ciphertext) < AESGCM_TAG_BYTES:
+            raise PQCError("ciphertext is too short")
+        if len(self.ciphertext) > MAX_MESSAGE_BYTES + AESGCM_TAG_BYTES:
+            raise PQCError("ciphertext is too large")
+
     @classmethod
     def from_bytes(cls, data: bytes) -> "Envelope":
+        if not isinstance(data, bytes):
+            raise PQCError("envelope must be bytes")
+        if len(data) > MAX_ENVELOPE_BYTES:
+            raise PQCError("envelope is too large")
+
         try:
-            payload = json.loads(data.decode("utf-8"))
-            version = payload["v"]
-            if version != VERSION:
-                raise PQCError(f"unsupported envelope version: {version!r}")
-            return cls(
+            payload = json.loads(
+                data.decode("utf-8"),
+                object_pairs_hook=_no_duplicate_fields,
+            )
+            if not isinstance(payload, dict) or set(payload) != ENVELOPE_FIELDS:
+                raise PQCError("envelope fields are invalid")
+
+            envelope = cls(
                 ephemeral_x25519_public=_b64d(payload["epk"]),
                 mlkem_ciphertext=_b64d(payload["mlkem_ct"]),
                 nonce=_b64d(payload["nonce"]),
@@ -104,8 +148,10 @@ class Envelope:
                 signature=_b64d(payload["sig"]),
                 signer_public_key=_b64d(payload["signer_pk"]),
                 context=_b64d(payload["context"]),
-                version=version,
+                version=payload["v"],
             )
+            envelope._validate()
+            return envelope
         except PQCError:
             raise
         except Exception as exc:
@@ -138,6 +184,9 @@ def encrypt_message(
     signer_private: mldsa.MLDSA65PrivateKey,
     context: bytes = b"",
 ) -> bytes:
+    _validate_message(plaintext, context)
+    _validate_recipient_public(recipient_public)
+
     ephemeral_private = x25519.X25519PrivateKey.generate()
     ephemeral_public = ephemeral_private.public_key().public_bytes_raw()
 
@@ -176,6 +225,14 @@ def decrypt_message(
     expected_signer_public: bytes,
     context: bytes = b"",
 ) -> bytes:
+    if (
+        not isinstance(expected_signer_public, bytes)
+        or len(expected_signer_public) != MLDSA65_PUBLIC_BYTES
+    ):
+        raise SignatureError("expected signer public key has the wrong length")
+    if not isinstance(context, bytes) or len(context) > MAX_CONTEXT_BYTES:
+        raise DecryptionError("context is too large")
+
     envelope = Envelope.from_bytes(envelope_bytes)
 
     if not hmac.compare_digest(envelope.signer_public_key, expected_signer_public):
@@ -212,6 +269,33 @@ def decrypt_message(
         return AESGCM(key).decrypt(envelope.nonce, envelope.ciphertext, transcript)
     except (InvalidTag, ValueError) as exc:
         raise DecryptionError("decryption failed") from exc
+
+
+def _validate_message(plaintext: bytes, context: bytes) -> None:
+    if not isinstance(plaintext, bytes):
+        raise PQCError("plaintext must be bytes")
+    if len(plaintext) > MAX_MESSAGE_BYTES:
+        raise PQCError("plaintext is too large")
+    if not isinstance(context, bytes):
+        raise PQCError("context must be bytes")
+    if len(context) > MAX_CONTEXT_BYTES:
+        raise PQCError("context is too large")
+
+
+def _validate_recipient_public(recipient_public: RecipientPublicKey) -> None:
+    if len(recipient_public.x25519) != X25519_PUBLIC_BYTES:
+        raise PQCError("invalid X25519 public key length")
+    if len(recipient_public.mlkem) != MLKEM768_PUBLIC_BYTES:
+        raise PQCError("invalid ML-KEM public key length")
+
+
+def _no_duplicate_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    payload: dict[str, object] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise PQCError(f"duplicate envelope field: {key!r}")
+        payload[key] = value
+    return payload
 
 
 def _transcript(
@@ -253,17 +337,32 @@ def _b64e(data: bytes) -> str:
 
 
 def _b64d(text: str) -> bytes:
-    return base64.b64decode(text, validate=True)
+    if not isinstance(text, str):
+        raise PQCError("base64 field must be a string")
+    data = base64.b64decode(text, validate=True)
+    if base64.b64encode(data).decode("ascii") != text:
+        raise PQCError("base64 field is not canonical")
+    return data
 
 
 __all__ = [
+    "AESGCM_NONCE_BYTES",
+    "AESGCM_TAG_BYTES",
     "DecryptionError",
     "Envelope",
+    "MAX_CONTEXT_BYTES",
+    "MAX_ENVELOPE_BYTES",
+    "MAX_MESSAGE_BYTES",
+    "MLDSA65_PUBLIC_BYTES",
+    "MLDSA65_SIGNATURE_BYTES",
+    "MLKEM768_CIPHERTEXT_BYTES",
+    "MLKEM768_PUBLIC_BYTES",
     "PQCError",
     "RecipientPrivateKey",
     "RecipientPublicKey",
     "SignatureError",
     "SignerKeypair",
+    "X25519_PUBLIC_BYTES",
     "decrypt_message",
     "encrypt_message",
     "generate_recipient_keypair",

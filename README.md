@@ -1,5 +1,7 @@
 # pqc-hybrid-poc
 
+[![tests](https://github.com/hari2353/pqc-hybrid-poc/actions/workflows/tests.yml/badge.svg)](https://github.com/hari2353/pqc-hybrid-poc/actions/workflows/tests.yml)
+
 A small, local, end-to-end post-quantum cryptography proof of concept.
 
 **Construction:** X25519 + ML-KEM-768 -> HKDF-SHA256 -> AES-256-GCM, with
@@ -106,7 +108,7 @@ plaintext = decrypt_message(
 
 ## Tests
 
-Seven tests, all stdlib `unittest`:
+Fifteen tests, all stdlib `unittest`:
 
 - round trip returns the original plaintext;
 - wrong recipient key is rejected;
@@ -114,7 +116,26 @@ Seven tests, all stdlib `unittest`:
 - tampered signature is rejected;
 - wrong context is rejected;
 - unexpected signer key is rejected;
-- envelope serialization round-trips.
+- envelope serialization round-trips;
+- oversized message, context, and envelope are rejected;
+- unknown and duplicate envelope fields are rejected;
+- invalid base64 is rejected;
+- wrong-length nonce and short ciphertext are rejected.
+
+GitHub Actions runs the suite and the demo on Python 3.12 and 3.13.
+
+## Input limits
+
+| Limit | Value |
+|---|---:|
+| Plaintext | 1 MiB |
+| Envelope | 2 MiB |
+| Context | 1024 bytes |
+
+The parser also rejects unknown fields, duplicate JSON keys, non-canonical
+base64, wrong-length keys, nonces, signatures, and short ciphertexts. These
+are POC-level guards, not a substitute for protocol-level denial-of-service
+protection.
 
 ## Sizes
 

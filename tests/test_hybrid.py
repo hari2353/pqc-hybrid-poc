@@ -1,9 +1,15 @@
+import base64
+import json
 import unittest
 from dataclasses import replace
 
 from pqc_hybrid_poc import (
+    MAX_CONTEXT_BYTES,
+    MAX_ENVELOPE_BYTES,
+    MAX_MESSAGE_BYTES,
     DecryptionError,
     Envelope,
+    PQCError,
     SignatureError,
     decrypt_message,
     encrypt_message,
@@ -94,6 +100,63 @@ class HybridPQCTest(unittest.TestCase):
             ),
             self.message,
         )
+
+    def test_oversized_message_is_rejected(self):
+        with self.assertRaises(PQCError):
+            encrypt_message(
+                b"x" * (MAX_MESSAGE_BYTES + 1),
+                self.bob_public,
+                self.alice_signer.private_key,
+                CONTEXT,
+            )
+
+    def test_oversized_context_is_rejected(self):
+        with self.assertRaises(PQCError):
+            encrypt_message(
+                self.message,
+                self.bob_public,
+                self.alice_signer.private_key,
+                b"c" * (MAX_CONTEXT_BYTES + 1),
+            )
+
+    def test_oversized_envelope_is_rejected(self):
+        with self.assertRaises(PQCError):
+            Envelope.from_bytes(b"{" + b" " * MAX_ENVELOPE_BYTES)
+
+    def test_unknown_envelope_field_is_rejected(self):
+        payload = json.loads(self.envelope_bytes)
+        payload["extra"] = "x"
+
+        with self.assertRaises(PQCError):
+            Envelope.from_bytes(json.dumps(payload).encode("utf-8"))
+
+    def test_duplicate_envelope_field_is_rejected(self):
+        raw = self.envelope_bytes.decode("utf-8")
+        raw = raw[:-1] + ',"v":"duplicate"}'
+
+        with self.assertRaises(PQCError):
+            Envelope.from_bytes(raw.encode("utf-8"))
+
+    def test_invalid_base64_is_rejected(self):
+        payload = json.loads(self.envelope_bytes)
+        payload["epk"] = "not-base64!"
+
+        with self.assertRaises(PQCError):
+            Envelope.from_bytes(json.dumps(payload).encode("utf-8"))
+
+    def test_wrong_length_nonce_is_rejected(self):
+        payload = json.loads(self.envelope_bytes)
+        payload["nonce"] = base64.b64encode(b"short").decode("ascii")
+
+        with self.assertRaises(PQCError):
+            Envelope.from_bytes(json.dumps(payload).encode("utf-8"))
+
+    def test_short_ciphertext_is_rejected(self):
+        payload = json.loads(self.envelope_bytes)
+        payload["ct"] = base64.b64encode(b"x" * 15).decode("ascii")
+
+        with self.assertRaises(PQCError):
+            Envelope.from_bytes(json.dumps(payload).encode("utf-8"))
 
 
 if __name__ == "__main__":
