@@ -101,6 +101,13 @@ class HybridPQCTest(unittest.TestCase):
             self.message,
         )
 
+    def test_invalid_envelope_cannot_be_serialized(self):
+        envelope = Envelope.from_bytes(self.envelope_bytes)
+        bad = replace(envelope, nonce=b"short")
+
+        with self.assertRaises(PQCError):
+            bad.to_bytes()
+
     def test_oversized_message_is_rejected(self):
         with self.assertRaises(PQCError):
             encrypt_message(

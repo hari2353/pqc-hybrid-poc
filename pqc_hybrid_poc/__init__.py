@@ -101,6 +101,7 @@ class Envelope:
         return _canonical_json(self.header())
 
     def to_bytes(self) -> bytes:
+        self._validate()
         payload = self.header()
         payload["sig"] = _b64e(self.signature)
         return _canonical_json(payload)

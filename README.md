@@ -108,7 +108,7 @@ plaintext = decrypt_message(
 
 ## Tests
 
-Fifteen tests, all stdlib `unittest`:
+Sixteen tests, all stdlib `unittest`:
 
 - round trip returns the original plaintext;
 - wrong recipient key is rejected;
@@ -117,6 +117,7 @@ Fifteen tests, all stdlib `unittest`:
 - wrong context is rejected;
 - unexpected signer key is rejected;
 - envelope serialization round-trips;
+- invalid envelopes cannot be serialized;
 - oversized message, context, and envelope are rejected;
 - unknown and duplicate envelope fields are rejected;
 - invalid base64 is rejected;
