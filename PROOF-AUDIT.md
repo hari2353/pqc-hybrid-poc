@@ -1,8 +1,8 @@
 # Proof audit: 2026 factoring, discrete-log, and ETH claims
 
 This document records what was checked, how, and what remains unverified. It is
-a structured reading audit, one local Lean build, and one NIST known-answer
-test run. It is **not** a referee-level check of every identity in the papers,
+a structured reading audit, one local Lean build, and several NIST known-answer
+test runs. It is **not** a referee-level check of every identity in the papers,
 **not** peer review, and **not** a security audit.
 
 ## Bottom line
@@ -11,10 +11,13 @@ No audited paper gives a practical break of deployed cryptography. The three
 Google papers prove subexponential bounds, not polynomial-time algorithms, and
 their constants and thresholds are far outside real key sizes. The IACR paper
 claims a `p^{o(1)}` prime-field DLP algorithm, but only conditionally on an
-external OpenAI construction, and its Lean claim could not be reproduced. The
-one artifact that was machine-checked locally is Anthropic's Lean formalization
-of the **negation** of the Exponential Time Hypothesis (ETH is false) plus a
-counting-SAT upper bound. It is not a factoring or discrete-log result.
+external OpenAI construction. Its public Lean mission marks the conditional
+goal `PROVED`, but the mission's own status text says the paper's intermediate
+theorems and reduction chain are not formalized, and the accepted proof source
+is not public. The one proof artifact that was machine-checked locally is
+Anthropic's Lean formalization of the **negation** of the Exponential Time
+Hypothesis (ETH is false) plus a counting-SAT upper bound. It is not a factoring
+or discrete-log result.
 
 ## Claims and findings
 
@@ -24,7 +27,7 @@ counting-SAT upper bound. It is not a factoring or discrete-log result.
 | Google: deterministic factoring | `O(exp(3(ln N)^{3/4})) = L_N[3/4, o(1)]` | Subexponential; contribution is determinism, not speed |
 | Google: discrete log in fixed characteristic | `(pn)^{o(log n)}` expected | Small/fixed characteristic only; not prime-field ECDLP |
 | IACR 2026/3020: deterministic `p^{o(1)}` DLP | Conditional on OpenAI Appendix D | Not unconditional; not independently verified |
-| IACR abstract: "passed Lean verification" | Mission page shows open leaf nodes; no public proof object | Not confirmed |
+| IACR abstract: "passed Lean verification" | Conditional goal marked `PROVED`; mission text says the paper's chain is not formalized; proof source not public | Partly confirmed, not the paper's full claim |
 | Anthropic ETH formalization | `ETHIsFalse` plus a counting-SAT `MainTheorem` | Machine-checked locally; not factoring or DLP |
 
 ## Method and limits
@@ -34,12 +37,20 @@ section structure and theorem/lemma inventory were mapped, the main theorem
 proofs and the load-bearing analytic lemmas were read closely, and key formulas
 were checked on rendered PDF pages to avoid text-extraction artifacts. The Lean
 project was built and its axioms printed. NIST ACVP vectors were run against the
-installed backend.
+installed backend, an OpenSSL 3.6.5 CLI, and liboqs.
 
 This is not a line-by-line check of all 149 pages. I did not verify every
 character-sum estimate, every algebraic identity, or every Galois-group
 computation. No referee report was written, and none of the papers has
 completed peer review.
+
+**Targeted algebraic checks.** The audit did check the arithmetic that drives
+the practical conclusions: the `L_N` constants and the `N_alg = 2^{10000}`
+threshold; the `ln N = 15^4 = 50,625` crossover for the deterministic factoring
+bound; the `ln ln ln n` denominator in the DLP exponent (not
+`(ln ln ln n)^2`); and the `b/sqrt(log log b) = o(b)` exponent in the IACR
+bound. It did not re-derive the character sums, the descent-tree estimates, the
+Galois-group computations, or the tensor-contraction proof.
 
 ## Common findings
 
@@ -262,14 +273,26 @@ the result is conditional, not unconditional. If the premise is correct, this
 would break prime-field ECDLP; if not, it proves nothing about deployed ECC.
 
 **Lean claim.** The abstract says all theorems and lemmas "have passed the Lean
-verification" on a public Prove2Me mission. That claim could not be reproduced.
-The mission page is client-rendered and currently shows "Frontier - Open leaf
-nodes"; it exposes no completed proof object. An earlier read of the mission
-status text said the BTN contraction interface (Theorem 2.2), the
-terminal-preserving partial contraction (Theorem 4.3), and the DLP reduction
-chain (Sections 2-5) "has yet to be formalized in Lean". The Prove2Me API was
-not usable (401/404/405 across the endpoints tried). Any `PROVED` badge would
-then cover the statement, not the proof.
+verification" on the public Prove2Me mission. The mission page now marks the
+top-level goal `DetDLP.theorem_1_1_from_appendix_d` as `PROVED`, with one
+`ACCEPTED` and one `ERROR` submission on 2026-11-25, and says "No open leaves."
+That is evidence for the top-level statement, not for the paper's full claim.
+The goal statement itself carries `(hOAI : OpenAIAppendixDPremise)`, so it is
+conditional on the OpenAI construction. The mission's own "Formalization
+status" text says the polynomial-ring BTN contraction interface (Theorem 2.2),
+the terminal-preserving partial contraction (Theorem 4.3), and the deterministic
+DLP reduction chain (Sections 2-5) "has yet to be formalized in Lean"; only the
+ETH refutation has an independent Lean formalization. The mission's
+"Formalization scope" also says the goal is "stated unconditionally", which
+contradicts the `hOAI` binder. The accepted submission's Lean source is not
+public: the Prove2Me API returns `401` without a bearer token, so `sorry` and
+axiom use in the accepted proof could not be checked. The paper's "all
+theorems/lemmas" claim is therefore not established.
+
+**Premise check.** The OpenAI Appendix D cited by the paper is public in the
+OpenAI `math` repository: `paper.pdf`, Appendix D, Theorem D.1 (Boolean tensor
+contraction). It is a preprint theorem, not peer-reviewed, and the IACR paper
+does not prove it. The IACR result is conditional on that preprint.
 
 **Access limits.** The IACR PDF returned Cloudflare `403`; only the abstract
 page and the mission page could be read. The paper was revised on 2026-11-28,
@@ -360,17 +383,36 @@ ML-KEM-768 keyGen:        25 passed, 0 failed
 ML-DSA-65 pure sigVer:    15 passed, 0 failed
 ```
 
-Skipped: ML-KEM decapsulation and ML-DSA signing. The installed API imports
-ML-KEM private keys from the 64-byte `d || z` seed and exposes the raw seed, not
-the expanded `dk` that the decap vectors use. ML-DSA signing in this backend
-does not expose a deterministic-signing mode through the API used here, so
-exact signature-generation vectors are not expected to match. The verification
-vectors still exercise the full ML-DSA-65 verification path, including
-rejection cases.
+The installed Python API imports ML-KEM and ML-DSA private keys from seeds only,
+so the expanded-key decapsulation and signature-generation vectors cannot run
+through it. `audit/kat_expanded.py` runs them through the system OpenSSL 3.6.5
+CLI:
 
-This validates correctness against NIST vectors. It does not validate
-side-channel resistance, fault resistance, FIPS certification, or the POC's
-protocol logic.
+```text
+ML-KEM-768 decap:        35 passed, 0 failed
+ML-DSA-65 pure sigGen:    9 passed, 0 failed, 6 skipped (NUL context)
+```
+
+The six skipped sigGen contexts contain a NUL byte, which cannot pass through
+argv. All 15 sigGen signatures verify with the installed
+`MLDSA65PublicKey.verify` path (the same path exercised by `audit/kat.py`); a
+separate NUL-safe C helper matched all 15 exact signatures, but that helper is
+not part of the repo. An independent liboqs 1.0.0 run (`pip install pqcrypto`, not a
+repo dependency) also passed 35/35 ML-KEM-768 decapsulations. The CLI is
+OpenSSL 3.6.5, not the 4.0.3 backend used by `cryptography`; the keyGen and
+sigVer vectors are the ones that ran against the POC backend.
+
+`audit/timing.py` is a timing smoke test, not a side-channel audit. At 5,000
+interleaved samples it found no gross difference for ML-KEM-768 decap (ratio
+1.00), ML-DSA-65 sign (1.00), or the full POC open path (1.00). AES-256-GCM
+open with an invalid tag was consistently sub-microsecond slower (about
+0.1-0.3 us, ratio 1.25-1.75 across runs), consistent with Python exception
+handling; the absolute difference is below 1 us. No cache, power, EM, fault, or
+remote-timing analysis was done.
+
+This validates correctness against NIST vectors and checks for gross timing
+differences. It does not validate side-channel resistance, fault resistance,
+FIPS certification, or the POC's protocol logic.
 
 ## Practical crossover summary
 
@@ -384,29 +426,35 @@ protocol logic.
 
 ## Verification boundary
 
-**Machine-checked here.**
+**Checked or measured here.**
 
 - The Lean build of `formal-math-eth`, including `ETHIsFalse` and
   `MainTheorem`, with only the three standard axioms and no `sorryAx`.
 - NIST ACVP ML-KEM-768 keyGen and ML-DSA-65 pure sigVer vectors against the
-  installed OpenSSL backend.
+  installed OpenSSL 4.0.3 backend.
+- NIST ACVP ML-KEM-768 decap (35/35) and ML-DSA-65 pure sigGen (9/9, 6 NUL
+  contexts skipped) through the OpenSSL 3.6.5 CLI; 35/35 decap through liboqs.
 - The POC's 36 unit tests, `ruff`, `mypy --strict`, demo, and benchmarks.
+- A timing smoke test (not a side-channel audit).
 
 **Read but not machine-checked.**
 
 - The main theorems and proof maps of the three Google papers.
 - The load-bearing analytic and geometric lemmas named above.
-- The IACR abstract and mission page.
+- The IACR abstract and mission page; the accepted Lean proof source is not
+  public.
+- OpenAI Appendix D, Theorem D.1, the premise of the IACR paper.
 
 **Not done.**
 
 - No referee-level check of every algebraic identity in the 149 pages of Google
   papers.
-- No Google Lean formalization was available to build. The IACR Lean claim
-  could not be reproduced.
+- No Google Lean formalization was available to build. The IACR goal is marked
+  `PROVED` on the public mission, but the paper's intermediate theorems and
+  reduction chain are not formalized, and the proof source could not be checked.
 - No peer review of any 2026 paper.
-- No side-channel, fault-injection, or production security audit of the POC or
-  OpenSSL.
+- No full side-channel, fault-injection, or production security audit of the
+  POC or OpenSSL. The timing test is a smoke test only.
 - No claim of "full line-by-line verification".
 
 ## Reproduce
@@ -419,6 +467,8 @@ python3 benchmarks/bench.py --iterations 100 --repeat 3
 
 # NIST ACVP known-answer tests (downloads vectors on first run)
 python3 audit/kat.py
+python3 audit/kat_expanded.py   # needs OpenSSL 3.6+ with ML-KEM/ML-DSA
+python3 audit/timing.py         # timing smoke test, not a side-channel audit
 
 # Lean (requires elan; ~30-60 min on 18 cores)
 cd formal-math-eth/eth

@@ -158,14 +158,22 @@ CI:
 - ML-KEM-768 key generation: 25/25 pass.
 - ML-DSA-65 pure signature verification: 15/15 pass.
 
-ML-KEM decapsulation and ML-DSA signing vectors are skipped: the installed API
-imports ML-KEM keys from the 64-byte `d || z` seed and exposes only that seed,
-not the expanded decapsulation key, and ML-DSA signing is hedged rather than
-deterministic. The KATs check correctness, not side-channel safety or FIPS
-certification.
+The installed API imports private keys from seeds only, so the expanded-key
+vectors need a different path. `audit/kat_expanded.py` uses an OpenSSL 3.6+ CLI:
 
-GitHub Actions runs tests, lint, type checks, and a benchmark smoke test on
-Python 3.12 and 3.13.
+- ML-KEM-768 decapsulation: 35/35 pass.
+- ML-DSA-65 pure deterministic signing: 9/9 pass; 6 contexts contain a NUL
+  byte and are skipped because argv cannot carry it.
+
+All 15 signature-generation signatures also verify with the installed ML-DSA-65
+verifier. An independent liboqs run also passed 35/35 decapsulations. `audit/timing.py` is a
+timing smoke test, not a side-channel audit; it found no gross difference
+between valid and invalid inputs. The KATs check correctness, not side-channel
+safety or FIPS certification.
+
+GitHub Actions runs tests, lint, type checks, the keyGen/sigVer KATs, and a
+benchmark smoke test on Python 3.12 and 3.13. The expanded-key KAT script needs
+OpenSSL 3.6+ and is run manually.
 
 ## Input limits
 
@@ -246,7 +254,8 @@ This is a reference implementation, not production cryptography.
   shared, durable store with the same semantics.
 - No formal verification of the envelope format or the application glue. The
   underlying HPKE construction has its own security proofs.
-- No side-channel or fault-injection review of this Python code or OpenSSL.
+- No full side-channel or fault-injection review of this Python code or
+  OpenSSL. `audit/timing.py` is a smoke test only.
 - No streaming; the whole message is buffered.
 - The JSON/base64 envelope is large and not canonical across languages.
 - HPKE base mode is sender-anonymous; authentication comes only from the

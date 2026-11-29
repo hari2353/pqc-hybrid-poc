@@ -24,7 +24,9 @@ BASE = (
 VECTORS = Path(__file__).resolve().parent / "vectors"
 FILES = {
     "mlkem_keygen": "ML-KEM-keyGen-FIPS203/internalProjection.json",
+    "mlkem_decap": "ML-KEM-encapDecap-FIPS203/internalProjection.json",
     "mldsa_sigver": "ML-DSA-sigVer-FIPS204/internalProjection.json",
+    "mldsa_siggen": "ML-DSA-sigGen-FIPS204/internalProjection.json",
 }
 
 
@@ -91,8 +93,8 @@ def main() -> int:
     print(f"ML-KEM-768 keyGen:        {kem_ok} passed, {kem_bad} failed")
     print(f"ML-DSA-65 pure sigVer:    {dsa_ok} passed, {dsa_bad} failed")
     print(
-        "skipped: ML-KEM decap and ML-DSA sigGen vectors need expanded "
-        "private keys; the installed API imports seeds only."
+        "skipped: ML-KEM decap and ML-DSA sigGen need expanded private keys; "
+        "the installed API imports seeds only. See audit/kat_expanded.py."
     )
     return 1 if kem_bad or dsa_bad else 0
 
