@@ -33,6 +33,10 @@ MAX_ENVELOPE_BYTES = 2 << 20
 MAX_CONTEXT_BYTES = 1024
 MESSAGE_ID_BYTES = 16
 
+BINARY_MAGIC = b"PQPB"
+BINARY_VERSION = 1
+BINARY_FIXED_BYTES = 4 + 1 + 2 + 4 + MESSAGE_ID_BYTES
+
 X25519_PUBLIC_BYTES = 32
 X25519_PRIVATE_BYTES = 32
 MLKEM768_PUBLIC_BYTES = 1184
@@ -174,6 +178,23 @@ class Envelope:
         payload["sig"] = _b64e(self.signature)
         return _canonical_json(payload)
 
+    def to_binary(self) -> bytes:
+        """Compact wire encoding. The signature still covers `header_bytes`."""
+        self._validate()
+        return b"".join(
+            (
+                BINARY_MAGIC,
+                bytes((BINARY_VERSION,)),
+                len(self.context).to_bytes(2, "big"),
+                len(self.hpke_ciphertext).to_bytes(4, "big"),
+                self.message_id,
+                self.signer_public_key,
+                self.signature,
+                self.context,
+                self.hpke_ciphertext,
+            )
+        )
+
     def _validate(self) -> None:
         if self.version != VERSION:
             raise PQCError(f"unsupported envelope version: {self.version!r}")
@@ -225,6 +246,44 @@ class Envelope:
             raise
         except Exception as exc:
             raise PQCError("invalid envelope") from exc
+
+    @classmethod
+    def from_binary(cls, data: bytes) -> Envelope:
+        if not isinstance(data, bytes):
+            raise PQCError("envelope must be bytes")
+        if len(data) > MAX_ENVELOPE_BYTES:
+            raise PQCError("envelope is too large")
+        fixed = (
+            BINARY_FIXED_BYTES
+            + MLDSA65_PUBLIC_BYTES
+            + MLDSA65_SIGNATURE_BYTES
+        )
+        if len(data) < fixed or data[:4] != BINARY_MAGIC:
+            raise PQCError("invalid binary envelope")
+        if data[4] != BINARY_VERSION:
+            raise PQCError("unsupported binary envelope version")
+        context_len = int.from_bytes(data[5:7], "big")
+        ciphertext_len = int.from_bytes(data[7:11], "big")
+        offset = 11
+        message_id = data[offset : offset + MESSAGE_ID_BYTES]
+        offset += MESSAGE_ID_BYTES
+        signer_public_key = data[offset : offset + MLDSA65_PUBLIC_BYTES]
+        offset += MLDSA65_PUBLIC_BYTES
+        signature = data[offset : offset + MLDSA65_SIGNATURE_BYTES]
+        offset += MLDSA65_SIGNATURE_BYTES
+        if len(data) != offset + context_len + ciphertext_len:
+            raise PQCError("binary envelope length mismatch")
+        context = data[offset : offset + context_len]
+        offset += context_len
+        envelope = cls(
+            hpke_ciphertext=data[offset:],
+            signature=signature,
+            signer_public_key=signer_public_key,
+            context=context,
+            message_id=message_id,
+        )
+        envelope._validate()
+        return envelope
 
 
 class ReplayCache:
@@ -297,6 +356,7 @@ def encrypt_message(
     signer_private: mldsa.MLDSA65PrivateKey,
     context: bytes = b"",
     message_id: bytes | None = None,
+    binary: bool = False,
 ) -> bytes:
     _validate_message(plaintext, context)
     _validate_recipient_public(recipient_public)
@@ -320,7 +380,8 @@ def encrypt_message(
         message_id=message_id,
     )
     signature = signer_private.sign(SIGN_PREFIX + unsigned.header_bytes())
-    return replace(unsigned, signature=signature).to_bytes()
+    envelope = replace(unsigned, signature=signature)
+    return envelope.to_binary() if binary else envelope.to_bytes()
 
 
 def decrypt_message(
@@ -336,8 +397,14 @@ def decrypt_message(
         raise SignatureError("expected signer public key has the wrong length")
     if not isinstance(context, bytes) or len(context) > MAX_CONTEXT_BYTES:
         raise DecryptionError("context is invalid")
+    if not isinstance(envelope_bytes, bytes):
+        raise PQCError("envelope must be bytes")
 
-    envelope = Envelope.from_bytes(envelope_bytes)
+    envelope = (
+        Envelope.from_binary(envelope_bytes)
+        if envelope_bytes[:4] == BINARY_MAGIC
+        else Envelope.from_bytes(envelope_bytes)
+    )
     if not hmac.compare_digest(envelope.context, context):
         raise DecryptionError("context mismatch")
     if not hmac.compare_digest(envelope.signer_public_key, expected_signer_public):
@@ -437,6 +504,9 @@ def _no_duplicate_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 __all__ = [
     "AESGCM_TAG_BYTES",
+    "BINARY_FIXED_BYTES",
+    "BINARY_MAGIC",
+    "BINARY_VERSION",
     "DecryptionError",
     "Envelope",
     "HPKE_ENC_BYTES",

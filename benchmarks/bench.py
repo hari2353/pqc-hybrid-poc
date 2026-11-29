@@ -81,21 +81,37 @@ class Timing:
     median_ms: float
     p95_ms: float
     ops_per_second: float
+    spread_ms: float = 0.0
 
 
-def _measure(fn: Callable[[], object], iterations: int) -> Timing:
-    for _ in range(5):
-        fn()
+def _measure(
+    fn: Callable[[], object], iterations: int, repeat: int = 1
+) -> Timing:
+    medians: list[float] = []
     samples: list[int] = []
-    for _ in range(iterations):
-        start = time.perf_counter_ns()
-        fn()
-        samples.append(time.perf_counter_ns() - start)
+    for _ in range(repeat):
+        for _ in range(5):
+            fn()
+        run: list[int] = []
+        for _ in range(iterations):
+            start = time.perf_counter_ns()
+            fn()
+            run.append(time.perf_counter_ns() - start)
+        run.sort()
+        medians.append(statistics.median(run) / 1e6)
+        samples.extend(run)
     samples.sort()
-    median = statistics.median(samples) / 1e6
+    median = statistics.median(medians)
     p95 = samples[min(len(samples) - 1, int(0.95 * (len(samples) - 1)))] / 1e6
     ops = 1e9 / statistics.mean(samples)
-    return Timing(median, p95, ops)
+    spread = (max(medians) - min(medians)) / 2
+    return Timing(median, p95, ops, spread)
+
+
+def _ms(timing: Timing) -> str:
+    if timing.spread_ms:
+        return f"{timing.median_ms:.3f} ± {timing.spread_ms:.3f} ms"
+    return f"{timing.median_ms:.3f} ms"
 
 
 def _hpke_scheme(
@@ -147,7 +163,7 @@ def _hpke_scheme(
     )
 
 
-def _poc_scheme(message: bytes) -> Scheme:
+def _poc_scheme(message: bytes, binary: bool = False) -> Scheme:
     recipient_private, recipient_public = generate_recipient_keypair()
     signer = generate_signer_keypair()
     signer_public = signer.public_key.public_bytes_raw()
@@ -158,6 +174,7 @@ def _poc_scheme(message: bytes) -> Scheme:
             recipient_public,
             signer.private_key,
             CONTEXT,
+            binary=binary,
         )
 
     def open_envelope(envelope: bytes) -> bytes:
@@ -171,16 +188,23 @@ def _poc_scheme(message: bytes) -> Scheme:
     def verify(data: bytes, signature: bytes) -> None:
         signer.public_key.verify(signature, data)
 
-    envelope = Envelope.from_bytes(seal(message))
+    wire = seal(message)
+    envelope = (
+        Envelope.from_binary(wire) if binary else Envelope.from_bytes(wire)
+    )
     return Scheme(
-        name="POC v2: X-Wing + ML-DSA-65",
+        name=(
+            "POC v3: X-Wing + ML-DSA-65 (binary)"
+            if binary
+            else "POC v2: X-Wing + ML-DSA-65 (JSON)"
+        ),
         security="128-bit classical / NIST-3 PQ",
         recipient_pk=len(recipient_public.to_bytes()),
         recipient_sk=len(recipient_private.to_bytes()),
         ciphertext=len(envelope.hpke_ciphertext),
         signature=len(envelope.signature),
         signer_pk=len(envelope.signer_public_key),
-        wire=len(envelope.to_bytes()),
+        wire=len(wire),
         seal=seal,
         open=open_envelope,
         sign=signer.private_key.sign,
@@ -463,6 +487,7 @@ def _ecies_scheme(message: bytes) -> Scheme:
 def _build_schemes(message: bytes) -> list[Scheme]:
     return [
         _poc_scheme(message),
+        _poc_scheme(message, binary=True),
         _xwing_mldsa_scheme(message),
         _x25519_mldsa_scheme(message),
         _mlkem_mldsa_scheme(message),
@@ -473,40 +498,58 @@ def _build_schemes(message: bytes) -> list[Scheme]:
     ]
 
 
-def _format_table(schemes: list[Scheme], iterations: int) -> str:
+def _format_table(
+    schemes: list[Scheme], iterations: int, repeat: int = 1
+) -> str:
     size_rows = [
         "| Scheme | Security | Recipient pk | Recipient sk | Ciphertext | "
         "Signature | Signer pk | Crypto total | Wire |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     perf_rows = [
-        "| Scheme | Seal median | Seal p95 | Open median | Open p95 | "
+        "| Scheme | Seal median | Open median | Seal vs P-256 | Open vs P-256 | "
         "Seal ops/s | Open ops/s | Sign median | Verify median |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    timings = []
     for scheme in schemes:
-        seal_timing = _measure(lambda s=scheme: s.seal(MESSAGE), iterations)
+        seal_timing = _measure(
+            lambda s=scheme: s.seal(MESSAGE), iterations, repeat
+        )
         envelope = scheme.seal(MESSAGE)
         open_timing = _measure(
-            lambda s=scheme, e=envelope: s.open(e), iterations
+            lambda s=scheme, e=envelope: s.open(e), iterations, repeat
         )
         signature = scheme.sign(HEADER)
-        sign_timing = _measure(lambda s=scheme: s.sign(HEADER), iterations)
+        sign_timing = _measure(
+            lambda s=scheme: s.sign(HEADER), iterations, repeat
+        )
         verify_timing = _measure(
             lambda s=scheme, sig=signature: s.verify(HEADER, sig),
             iterations,
+            repeat,
+        )
+        timings.append(
+            (scheme, seal_timing, open_timing, sign_timing, verify_timing)
         )
         size_rows.append(
             f"| {scheme.name} | {scheme.security} | {scheme.recipient_pk} | "
             f"{scheme.recipient_sk} | {scheme.ciphertext} | {scheme.signature} | "
             f"{scheme.signer_pk} | {scheme.crypto_total} | {scheme.wire} |"
         )
+
+    baseline = next(
+        (row for row in timings if row[0].name.startswith("P-256")), None
+    )
+    base_seal = baseline[1].median_ms if baseline else 1.0
+    base_open = baseline[2].median_ms if baseline else 1.0
+    for scheme, seal, open_, sign, verify in timings:
         perf_rows.append(
-            f"| {scheme.name} | {seal_timing.median_ms:.3f} ms | "
-            f"{seal_timing.p95_ms:.3f} ms | {open_timing.median_ms:.3f} ms | "
-            f"{open_timing.p95_ms:.3f} ms | {seal_timing.ops_per_second:,.0f} | "
-            f"{open_timing.ops_per_second:,.0f} | {sign_timing.median_ms:.3f} ms | "
-            f"{verify_timing.median_ms:.3f} ms |"
+            f"| {scheme.name} | {_ms(seal)} | {_ms(open_)} | "
+            f"{seal.median_ms / base_seal:.2f}x | "
+            f"{open_.median_ms / base_open:.2f}x | "
+            f"{seal.ops_per_second:,.0f} | {open_.ops_per_second:,.0f} | "
+            f"{_ms(sign)} | {_ms(verify)} |"
         )
     return "\n".join(size_rows) + "\n\n" + "\n".join(perf_rows)
 
@@ -514,11 +557,12 @@ def _format_table(schemes: list[Scheme], iterations: int) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--no-write", action="store_true")
     args = parser.parse_args()
 
     schemes = _build_schemes(MESSAGE)
-    table = _format_table(schemes, args.iterations)
+    table = _format_table(schemes, args.iterations, args.repeat)
     header = (
         "# Benchmark results\n\n"
         f"- Generated: {datetime.now(UTC).isoformat()}\n"
@@ -526,11 +570,14 @@ def main() -> None:
         f"- cryptography: {cryptography.__version__}\n"
         f"- Platform: {platform.platform()}\n"
         f"- Message: {len(MESSAGE)} bytes\n"
-        f"- Iterations: {args.iterations}\n\n"
+        f"- Iterations: {args.iterations}\n"
+        f"- Repeats: {args.repeat}\n\n"
         "Sizes are bytes. `Crypto total` is ciphertext + signature + signer "
         "public key. `Wire` is the actual envelope for the POC and raw "
         "concatenation for the other rows. Timings are local and include "
-        "Python overhead; use them for relative comparison only.\n\n"
+        "Python overhead. Absolute times are machine-specific; the `vs P-256` "
+        "ratios are the portable comparison. `±` is the half-range of the "
+        "per-repeat medians.\n\n"
     )
     output = header + table + "\n"
     print(output)

@@ -1,3 +1,7 @@
 __pycache__/
 *.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
 .venv/
+audit/vectors/

@@ -6,7 +6,8 @@ A small, local, end-to-end post-quantum cryptography reference implementation.
 
 **Construction:** HPKE (RFC 9180) with the X-Wing KEM (ML-KEM-768 + X25519),
 HKDF-SHA256, and AES-256-GCM, plus ML-DSA-65 signatures over the canonical
-envelope header.
+envelope header. The envelope has a compact binary encoding and a JSON
+encoding for debugging.
 
 **Status:** production-candidate reference code. Not audited, not production
 cryptography, do not use it to protect real data.
@@ -39,6 +40,10 @@ checked.
    context and message ID, then decrypts.
 5. An optional replay cache rejects a message ID seen before.
 
+The signature covers the canonical header, not the wire encoding. The same
+envelope can be written as compact binary (`to_binary`) or JSON (`to_bytes`);
+both verify identically.
+
 The signer key is **required** at decryption. The verifier never trusts the
 key embedded in the envelope. HPKE base mode is sender-anonymous, so the
 signature is what authenticates Alice.
@@ -65,11 +70,12 @@ keys
 
 alice -> bob
   plaintext                 25 bytes
-  envelope                8699 bytes
+  envelope (JSON)         8699 bytes
+  envelope (binary)       6467 bytes
   HPKE ciphertext         1161 bytes
   ML-DSA signature        3309 bytes
   message ID                16 bytes
-  encrypt time            0.57 ms
+  encrypt time            0.47 ms
   decrypt + verify time   0.18 ms
   decrypted              b'transfer 100 units to bob'
 
@@ -125,7 +131,7 @@ assert restored.public_key == bob_public
 
 ## Tests
 
-Twenty-seven tests, all stdlib `unittest`, plus `ruff` and `mypy --strict` in
+Thirty-six tests, all stdlib `unittest`, plus `ruff` and `mypy --strict` in
 CI:
 
 - round trip returns the original plaintext;
@@ -139,8 +145,24 @@ CI:
 - non-canonical base64 and wrong-length fields are rejected;
 - recipient and signer key serialization round-trip;
 - replay cache rejects repeats, allows distinct messages, and evicts oldest;
-- 200 random single-bit mutations never crash the parser or return wrong
-  plaintext.
+- binary and JSON envelopes round-trip and verify identically;
+- binary envelopes reject truncation, trailing bytes, wrong magic, and wrong
+  version;
+- 200 random single-bit mutations per encoding never crash the parser or
+  return wrong plaintext.
+
+### NIST known-answer tests
+
+`audit/kat.py` checks the installed backend against NIST ACVP vectors:
+
+- ML-KEM-768 key generation: 25/25 pass.
+- ML-DSA-65 pure signature verification: 15/15 pass.
+
+ML-KEM decapsulation and ML-DSA signing vectors are skipped: the installed API
+imports ML-KEM keys from the 64-byte `d || z` seed and exposes only that seed,
+not the expanded decapsulation key, and ML-DSA signing is hedged rather than
+deterministic. The KATs check correctness, not side-channel safety or FIPS
+certification.
 
 GitHub Actions runs tests, lint, type checks, and a benchmark smoke test on
 Python 3.12 and 3.13.
@@ -169,11 +191,14 @@ protection.
 | HPKE encapsulated key (`enc`) | 1120 |
 | ML-DSA-65 public key | 1952 |
 | ML-DSA-65 signature | 3309 |
-| Envelope for a 25-byte message | 8699 |
+| Envelope for a 25-byte message, JSON | 8699 |
+| Envelope for a 25-byte message, binary | 6467 |
 
-The envelope is JSON with base64 fields. That is convenient for a reference
-implementation, not compact. A binary encoding would cut the wire size by
-roughly a quarter.
+The JSON encoding is convenient for debugging but about 26% larger than the
+binary encoding. The binary layout is a fixed header plus length-prefixed
+context and ciphertext. Both are POC formats, not standards. The demo uses an
+18-byte context; `benchmarks/bench.py` uses a 22-byte context, so its envelope
+is a few bytes larger.
 
 ## Benchmarks
 
@@ -181,16 +206,16 @@ roughly a quarter.
 alternatives on the same machine and message. Full tables:
 [`benchmarks/results.md`](benchmarks/results.md).
 
-| Scheme | Wire (bytes) | Seal median | Open median |
-|---|---:|---:|---:|
-| POC v2: X-Wing + ML-DSA-65 | 8707 | 0.34 ms | 0.14 ms |
-| HPKE X-Wing + ML-DSA-65 | 6422 | 0.42 ms | 0.11 ms |
-| HPKE X25519 + ML-DSA-65 | 5334 | 0.30 ms | 0.09 ms |
-| HPKE ML-KEM-768 + ML-DSA-65 | 6390 | 0.33 ms | 0.09 ms |
-| HPKE X-Wing + Ed25519 | 1257 | 0.06 ms | 0.07 ms |
-| RSA-2048 OAEP + RSA-PSS | 859 | 0.32 ms | 0.32 ms |
-| P-256 ECIES + ECDSA | 255 | 0.05 ms | 0.07 ms |
-| HPKE ML-KEM-1024/P-384 + ML-DSA-87 | 8925 | 0.58 ms | 0.27 ms |
+| Scheme | Wire (bytes) | Seal median | Open median | Seal vs P-256 |
+|---|---:|---:|---:|---:|
+| POC v2: X-Wing + ML-DSA-65 (JSON) | 8707 | 0.38 ms | 0.13 ms | 7.8x |
+| POC v3: X-Wing + ML-DSA-65 (binary) | 6472 | 0.37 ms | 0.12 ms | 7.5x |
+| HPKE X-Wing + ML-DSA-65 | 6422 | 0.31 ms | 0.10 ms | 6.3x |
+| HPKE ML-KEM-768 + ML-DSA-65 | 6390 | 0.32 ms | 0.08 ms | 6.5x |
+| HPKE X-Wing + Ed25519 | 1257 | 0.06 ms | 0.07 ms | 1.1x |
+| RSA-2048 OAEP + RSA-PSS | 859 | 0.30 ms | 0.30 ms | 6.2x |
+| P-256 ECIES + ECDSA | 255 | 0.05 ms | 0.06 ms | 1.0x |
+| HPKE ML-KEM-1024/P-384 + ML-DSA-87 | 8925 | 0.54 ms | 0.25 ms | 11.0x |
 
 Numbers are local Python measurements including JSON/base64 overhead. Use
 them for relative comparison, not as hardware-independent absolutes.

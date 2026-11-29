@@ -29,6 +29,8 @@ jobs:
         run: python -m mypy pqc_hybrid_poc tests
       - name: Test
         run: python -m unittest discover -s tests -v
+      - name: NIST ACVP known-answer tests
+        run: python audit/kat.py
       - name: Demo
         run: python -m pqc_hybrid_poc
       - name: Benchmark smoke test

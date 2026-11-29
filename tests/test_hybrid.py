@@ -5,11 +5,16 @@ import unittest
 from dataclasses import replace
 
 from pqc_hybrid_poc import (
+    BINARY_FIXED_BYTES,
+    BINARY_MAGIC,
+    BINARY_VERSION,
     HPKE_ENC_BYTES,
     MAX_CONTEXT_BYTES,
     MAX_ENVELOPE_BYTES,
     MAX_MESSAGE_BYTES,
     MESSAGE_ID_BYTES,
+    MLDSA65_PUBLIC_BYTES,
+    MLDSA65_SIGNATURE_BYTES,
     DecryptionError,
     Envelope,
     PQCError,
@@ -316,6 +321,96 @@ class HybridPQCTest(unittest.TestCase):
         rng = random.Random(1234)
         for _ in range(200):
             mutated = bytearray(self.envelope_bytes)
+            position = rng.randrange(len(mutated))
+            mutated[position] ^= 1 << rng.randrange(8)
+            try:
+                plaintext = decrypt_message(
+                    bytes(mutated),
+                    self.bob_private,
+                    self.alice_public,
+                    CONTEXT,
+                )
+            except PQCError:
+                continue
+            self.assertEqual(plaintext, self.message)
+
+    def test_binary_round_trip(self) -> None:
+        envelope = Envelope.from_bytes(self.envelope_bytes)
+        binary = envelope.to_binary()
+
+        self.assertEqual(binary[:4], BINARY_MAGIC)
+        self.assertEqual(binary[4], BINARY_VERSION)
+        self.assertEqual(Envelope.from_binary(binary), envelope)
+        self.assertEqual(
+            decrypt_message(binary, self.bob_private, self.alice_public, CONTEXT),
+            self.message,
+        )
+
+    def test_binary_is_smaller_than_json(self) -> None:
+        envelope = Envelope.from_bytes(self.envelope_bytes)
+        expected = (
+            BINARY_FIXED_BYTES
+            + MLDSA65_PUBLIC_BYTES
+            + MLDSA65_SIGNATURE_BYTES
+            + len(CONTEXT)
+            + len(envelope.hpke_ciphertext)
+        )
+
+        self.assertEqual(len(envelope.to_binary()), expected)
+        self.assertLess(len(envelope.to_binary()), len(self.envelope_bytes))
+
+    def test_encrypt_binary_round_trip(self) -> None:
+        binary = encrypt_message(
+            self.message,
+            self.bob_public,
+            self.alice_signer.private_key,
+            CONTEXT,
+            binary=True,
+        )
+
+        self.assertEqual(binary[:4], BINARY_MAGIC)
+        self.assertEqual(
+            decrypt_message(binary, self.bob_private, self.alice_public, CONTEXT),
+            self.message,
+        )
+
+    def test_binary_trailing_bytes_are_rejected(self) -> None:
+        binary = Envelope.from_bytes(self.envelope_bytes).to_binary()
+
+        with self.assertRaises(PQCError):
+            Envelope.from_binary(binary + b"\x00")
+
+    def test_binary_truncation_is_rejected(self) -> None:
+        binary = Envelope.from_bytes(self.envelope_bytes).to_binary()
+
+        with self.assertRaises(PQCError):
+            Envelope.from_binary(binary[:-1])
+
+    def test_binary_wrong_magic_is_rejected(self) -> None:
+        binary = Envelope.from_bytes(self.envelope_bytes).to_binary()
+
+        with self.assertRaises(PQCError):
+            Envelope.from_binary(b"XXXX" + binary[4:])
+
+    def test_binary_wrong_version_is_rejected(self) -> None:
+        binary = Envelope.from_bytes(self.envelope_bytes).to_binary()
+        tampered = binary[:4] + bytes((BINARY_VERSION + 1,)) + binary[5:]
+
+        with self.assertRaises(PQCError):
+            Envelope.from_binary(tampered)
+
+    def test_binary_tampered_ciphertext_is_rejected(self) -> None:
+        binary = bytearray(Envelope.from_bytes(self.envelope_bytes).to_binary())
+        binary[-1] ^= 1
+
+        with self.assertRaises(SignatureError):
+            decrypt_message(bytes(binary), self.bob_private, self.alice_public, CONTEXT)
+
+    def test_binary_random_mutations_do_not_crash(self) -> None:
+        binary = Envelope.from_bytes(self.envelope_bytes).to_binary()
+        rng = random.Random(5678)
+        for _ in range(200):
+            mutated = bytearray(binary)
             position = rng.randrange(len(mutated))
             mutated[position] ^= 1 << rng.randrange(8)
             try:

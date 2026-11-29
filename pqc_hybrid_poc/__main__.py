@@ -48,9 +48,11 @@ def main() -> None:
     encrypt_ms = (time.perf_counter() - start) * 1000
 
     envelope = Envelope.from_bytes(envelope_bytes)
+    binary_envelope = envelope.to_binary()
     print("\nalice -> bob")
     print(f"  plaintext              {len(MESSAGE):>5} bytes")
-    print(f"  envelope               {len(envelope_bytes):>5} bytes")
+    print(f"  envelope (JSON)        {len(envelope_bytes):>5} bytes")
+    print(f"  envelope (binary)      {len(binary_envelope):>5} bytes")
     print(f"  HPKE ciphertext        {len(envelope.hpke_ciphertext):>5} bytes")
     print(f"  ML-DSA signature       {len(envelope.signature):>5} bytes")
     print(f"  message ID             {len(envelope.message_id):>5} bytes")
@@ -67,6 +69,10 @@ def main() -> None:
     print(f"  decrypt + verify time  {decrypt_ms:>5.2f} ms")
     print(f"  decrypted              {plaintext!r}")
     assert plaintext == MESSAGE
+    assert (
+        decrypt_message(binary_envelope, bob_private, alice_public, CONTEXT)
+        == MESSAGE
+    )
 
     tampered = replace(
         envelope,
